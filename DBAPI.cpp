@@ -698,7 +698,9 @@ DBdeparr* DBAPI::getStationBoard(
 					da->missingCars = true;
 				} else if (desc.indexOf("Hohe Auslastung") >= 0) {
 					da->highLoad = true;
-				} else if (desc.indexOf("Sonderfahrt") >= 0 || desc.indexOf("Ersatzfahrt") >= 0 || desc.indexOf("rsatzverkehr") >= 0) {
+				} else if (desc.endsWith(": Sonderfahrt") || desc.startsWith("Ersatzfahrt f")) {
+					// "<name>: Sonderfahrt" or "Ersatzfahrt für <number>" is the special service itself. The note
+					// "Für <number> verkehrt Ersatzfahrt ..." only announces it on the regular, cancelled service.
 					special = true;
 				} else {
 					DB_DEBUG_MSG("%s\n", desc.c_str());
