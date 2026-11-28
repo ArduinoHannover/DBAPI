@@ -28,11 +28,6 @@
         "owner": "bblanchon",
         "name": "ArduinoJson",
         "version": "^7.3.0"
-      },
-      {
-        "name": "hash",
-        "version": "https://github.com/bbx10/Hash_tng/archive/refs/heads/master.zip",
-        "platforms": ["espressif32"]
       }
     ]
   }

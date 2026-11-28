@@ -13,7 +13,6 @@ Wenn die Bibliothek hilfreich ist, gerne den Sponsor-Button von GitHub nutzen (P
 Wenn nicht PlatformIO genutzt wird, werden folgende Bibliotheken zusätzlich benötigt:
 - https://github.com/bblanchon/ArduinoJson
 - https://github.com/paulstoffregen/Time
-- https://github.com/bbx10/Hash_tng (nur für ESP32)
 
 Außerdem muss für ESP32 eine angepasste NetworkClientSecure-Bibliothek verwendet werden.
 Diese befindet sich in einem separaten [Branch](https://github.com/ArduinoHannover/arduino-esp32/tree/add-setciphers).

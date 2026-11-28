@@ -1,6 +1,5 @@
 #include "DBAPI.h"
 #include <ArduinoJson.h>
-#include <Hash.h>
 #ifdef ESP8266
 #include <ESP8266WiFi.h>
 #include <WiFiClientSecureBearSSL.h>
@@ -342,6 +341,13 @@ static bool dbConnect(WiFiClientSecure& c, const char* host) {
 }
 #endif
 
+// FNV-1a, to compare the long journey IDs (>150 chars) without keeping them
+static uint32_t dbHash(const char* s) {
+	uint32_t h = 2166136261UL;
+	while (s && *s) h = (h ^ (uint8_t)*s++) * 16777619UL;
+	return h;
+}
+
 // Replaces umlauts for displays without them, see setUmlaut
 static void dbUmlauts(String& s, enum DBumlaut mode) {
 	switch (mode) {
@@ -527,7 +533,7 @@ DBdeparr* DBAPI::getStationBoard(
 	bool abfahrt = strcmp(type, "abfahrt") == 0;
 	DBdeparr* prev = NULL;
 	uint8_t cnt = 0;
-	uint8_t hashes[maxCount][20];
+	uint32_t hashes[maxCount];
 	// EVA number of the destination for every entry that has one, to find names within the same response
 	uint32_t evas[maxCount];
 	memset(evas, 0, sizeof(evas));
@@ -625,17 +631,16 @@ DBdeparr* DBAPI::getStationBoard(
 				break;
 			}
 
-			uint8_t current_hash[20];
 			// hash to save RAM as the ID is >150 chars
-			sha1(doc["zuglaufId"].as<String>(), current_hash);
+			uint32_t current_hash = dbHash(doc["zuglaufId"]);
 
 			bool match = false;
 			for (uint8_t i = 0; i < cnt && !match; i++) {
-				match |= !memcmp(hashes[i], current_hash, sizeof(current_hash));
+				match = hashes[i] == current_hash;
 			}
 			// duplicate entry found, skipping
 			if (match) continue;
-			memcpy(hashes[cnt], current_hash, sizeof(current_hash));
+			hashes[cnt] = current_hash;
 
 			DBdeparr* da = new DBdeparr();
 			// "richtung" (departures) is a string, "abgangsOrt" (arrivals) an object
