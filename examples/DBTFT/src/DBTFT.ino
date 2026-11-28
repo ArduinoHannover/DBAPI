@@ -59,6 +59,7 @@
 #endif
 char fromStationName[40] = "Hannover Hbf";
 uint16_t filter = PROD_RE | PROD_S;
+int16_t timeOffset = 0; // minutes, shifts the requested time (walking distance to the station)
 
 WiFiUDP ntpUDP;
 NTPClient timeClient(ntpUDP, "pool.ntp.org");
@@ -518,29 +519,75 @@ void updateStarted() {
 #ifdef AUTOCONFIG
 WiFiManager wifiManager;
 WiFiManagerParameter stationNameParameter("stationName", "Stationsname", fromStationName, sizeof(fromStationName));
-WiFiManagerParameter rotationParameter("rotation", "Rotation (1 oder 3)", String(rotation).c_str(), 1);
 #ifdef ESP8266
 WiFiManagerParameter ldrParameter("ldrpin", "Lichtsensor (-1 zum Deaktivieren, 17 sonst)", String(ldr_pin).c_str(), 2);
 #else
 WiFiManagerParameter ldrParameter("ldrpin", "Lichtsensor (-1 zum Deaktivieren, CYD z.B. 34 zum Aktivieren)", String(ldr_pin).c_str(), 2);
 #endif
+// Checkbox for the portal. Checked boxes send their value (1), unchecked ones send nothing, so the
+// value is empty then. The state is shown with the checked attribute, refreshParameters() sets it.
+class CheckboxParameter : public WiFiManagerParameter {
+	private:
+		bool checked;
+		String fullLabel;
+	public:
+		// lineBreak: the next field starts with a label, which would end up in the same line
+		CheckboxParameter(const char* id, const char* label, bool state, bool lineBreak = false) :
+			WiFiManagerParameter(id, label, "1", 1, "", WFM_LABEL_AFTER), checked(state) {
+			if (lineBreak) {
+				fullLabel = String(label) + "</label><br/><label>";
+				_label = fullLabel.c_str();
+			}
+		}
+		void set(bool state) {
+			checked = state;
+			setValue("1", 1);
+		}
+		bool isChecked() const { return getValue()[0] == '1'; }
+		const char* getCustomHTML() const override {
+			return checked ? "type='checkbox' style='width:auto' checked" : "type='checkbox' style='width:auto'";
+		}
+};
+
+CheckboxParameter rotationParameter("rotation", "Display kopf&uuml;ber (Rotation 3)", rotation == 3, true);
+
+// Drop down for the design. WiFiManager only knows input fields, so the field is a hidden one, the
+// drop down closes its tag and takes the selected value over.
+const char* designNames[] = {"Breit", "Detail (lange Ziele)", "LED-Anzeige"};
+static_assert(sizeof(designNames) / sizeof(designNames[0]) == MAX_DESIGNS, "Name for every design needed");
+class DesignParameter : public WiFiManagerParameter {
+	private:
+		String html;
+	public:
+		DesignParameter() : WiFiManagerParameter("design", "Design", "0", 2, "", WFM_LABEL_BEFORE) {}
+		void set(uint8_t design) {
+			setValue(String(design).c_str(), 2);
+			html = "type='hidden'><select onchange=\"document.getElementById('design').value=this.value\">";
+			for (uint8_t i = 0; i < MAX_DESIGNS; i++) {
+				html += String("<option value='") + i + "'" + (i == design ? " selected" : "") + ">" + designNames[i] + "</option>";
+			}
+			html += "</select><span";
+		}
+		const char* getCustomHTML() const override { return html.c_str(); }
+};
+
 #ifdef SCROLLING_ENABLED
-WiFiManagerParameter scrollingParameter("scrolling", "Lange Stationen scrollen (1 zum Aktivieren)", String(scrollingEnabled).c_str(), 1);
+CheckboxParameter scrollingParameter("scrolling", "Lange Stationen scrollen", scrollingEnabled, true);
 #endif
-String maxDesignString = String("Design-ID (min 0, max ") + String(MAX_DESIGNS - 1) + ")";
-WiFiManagerParameter designParameter("design", (maxDesignString).c_str(), String(activeDesign->id).c_str(), 2);
-WiFiManagerParameter filterICEParameter("filterICE", "Hochgeschwindigkeitsz&uuml;ge (1 zum Aktivieren)", String((filter & PROD_ICE) > 0).c_str(), 1);
-WiFiManagerParameter filterICECParameter("filterICEC", "Intercity- und Eurocityz&uuml;ge 1 zum Aktivieren)", String((filter & PROD_IC_EC) > 0).c_str(), 1);
-WiFiManagerParameter filterIRParameter("filterIR", "Interregio- und Schnellz&uuml;ge (1 zum Aktivieren)", String((filter & PROD_IR) > 0).c_str(), 1);
-WiFiManagerParameter filterREParameter("filterRE", "Nahverkehr, sonstige Z&uuml;ge (1 zum Aktivieren)", String((filter & PROD_RE) > 0).c_str(), 1);
-WiFiManagerParameter filterSParameter("filterS", "S-Bahnen (1 zum Aktivieren)", String((filter & PROD_S) > 0).c_str(), 1);
-WiFiManagerParameter filterBUSParameter("filterBUS", "Busse (1 zum Aktivieren)", String((filter & PROD_BUS) > 0).c_str(), 1);
-WiFiManagerParameter filterSHIPParameter("filterSHIP", "Schiffe (1 zum Aktivieren)", String((filter & PROD_SHIP) > 0).c_str(), 1);
-WiFiManagerParameter filterUParameter("filterU", "U-Bahnen (1 zum Aktieren)", String((filter & PROD_U) > 0).c_str(), 1);
-WiFiManagerParameter filterSTBParameter("filterSTB", "Stra&szlig;enbahnen (1 zum Aktivieren)", String((filter & PROD_STB) > 0).c_str(), 1);
-WiFiManagerParameter filterASTParameter("filterAST", "Anrufpflichtige Verkehre (1 zum Aktivieren)", String((filter & PROD_AST) > 0).c_str(), 1);
+DesignParameter designParameter;
+WiFiManagerParameter offsetParameter("offset", "Zeitversatz in Minuten (z.B. 10 f&uuml;r Fahrten ab in 10 Minuten, auch negativ)", "0", 4, "type='number' step='1' min='-999' max='999'");
+CheckboxParameter filterICEParameter("filterICE", "Hochgeschwindigkeitsz&uuml;ge", filter & PROD_ICE);
+CheckboxParameter filterICECParameter("filterICEC", "Intercity- und Eurocityz&uuml;ge", filter & PROD_IC_EC);
+CheckboxParameter filterIRParameter("filterIR", "Interregio- und Schnellz&uuml;ge", filter & PROD_IR);
+CheckboxParameter filterREParameter("filterRE", "Nahverkehr, sonstige Z&uuml;ge", filter & PROD_RE);
+CheckboxParameter filterSParameter("filterS", "S-Bahnen", filter & PROD_S);
+CheckboxParameter filterBUSParameter("filterBUS", "Busse", filter & PROD_BUS);
+CheckboxParameter filterSHIPParameter("filterSHIP", "Schiffe", filter & PROD_SHIP);
+CheckboxParameter filterUParameter("filterU", "U-Bahnen", filter & PROD_U);
+CheckboxParameter filterSTBParameter("filterSTB", "Stra&szlig;enbahnen", filter & PROD_STB);
+CheckboxParameter filterASTParameter("filterAST", "Anrufpflichtige Verkehre", filter & PROD_AST);
 #ifdef AUTOUPDATE
-WiFiManagerParameter autoUpdateParameter("autoUpdate", "Automatische Updates (0 zum Deaktivieren)", "1", 1);
+CheckboxParameter autoUpdateParameter("autoUpdate", "Automatische Updates", true);
 #endif
 bool shouldSaveConfig = false;
 
@@ -677,6 +724,13 @@ void readParams() {
 	} else {
 		Serial.println("File /filter not found");
 	}
+	if (LittleFS.exists("/offset")) {
+		File f = LittleFS.open("/offset", "r");
+		if (f) {
+			long v = f.readString().toInt(); // constrain() would evaluate this more than once
+			timeOffset = constrain(v, -999, 999);
+		}
+	}
 #ifdef AUTOUPDATE
 	if (LittleFS.exists("/autoupdate")) {
 		File f = LittleFS.open("/autoupdate", "r");
@@ -691,24 +745,25 @@ void readParams() {
 // Shows the current settings in the portal, WiFiManager empties the fields on invalid requests
 void refreshParameters() {
 	stationNameParameter.setValue(fromStationName, sizeof(fromStationName));
-	rotationParameter.setValue(String(rotation).c_str(), 1);
+	rotationParameter.set(rotation == 3);
 	ldrParameter.setValue(String(ldr_pin).c_str(), 2);
 #ifdef SCROLLING_ENABLED
-	scrollingParameter.setValue(String(scrollingEnabled).c_str(), 1);
+	scrollingParameter.set(scrollingEnabled);
 #endif
-	designParameter.setValue(String(activeDesign->id).c_str(), 2);
-	filterICEParameter.setValue(String((filter & PROD_ICE) > 0).c_str(), 1);
-	filterICECParameter.setValue(String((filter & PROD_IC_EC) > 0).c_str(), 1);
-	filterIRParameter.setValue(String((filter & PROD_IR) > 0).c_str(), 1);
-	filterREParameter.setValue(String((filter & PROD_RE) > 0).c_str(), 1);
-	filterSParameter.setValue(String((filter & PROD_S) > 0).c_str(), 1);
-	filterBUSParameter.setValue(String((filter & PROD_BUS) > 0).c_str(), 1);
-	filterSHIPParameter.setValue(String((filter & PROD_SHIP) > 0).c_str(), 1);
-	filterUParameter.setValue(String((filter & PROD_U) > 0).c_str(), 1);
-	filterSTBParameter.setValue(String((filter & PROD_STB) > 0).c_str(), 1);
-	filterASTParameter.setValue(String((filter & PROD_AST) > 0).c_str(), 1);
+	designParameter.set(activeDesign->id);
+	offsetParameter.setValue(String(timeOffset).c_str(), 4);
+	filterICEParameter.set(filter & PROD_ICE);
+	filterICECParameter.set(filter & PROD_IC_EC);
+	filterIRParameter.set(filter & PROD_IR);
+	filterREParameter.set(filter & PROD_RE);
+	filterSParameter.set(filter & PROD_S);
+	filterBUSParameter.set(filter & PROD_BUS);
+	filterSHIPParameter.set(filter & PROD_SHIP);
+	filterUParameter.set(filter & PROD_U);
+	filterSTBParameter.set(filter & PROD_STB);
+	filterASTParameter.set(filter & PROD_AST);
 #ifdef AUTOUPDATE
-	autoUpdateParameter.setValue(autoUpdateEnabled ? "1" : "0", 1);
+	autoUpdateParameter.set(autoUpdateEnabled);
 #endif
 }
 
@@ -768,8 +823,8 @@ void afterConfigCallback() {
 			f.close();
 			fromStation = db.getStation(fromStationName);
 		}
-		uint8_t r = rotationParameter.getValue()[0];
-		if (r == '1' || r == '3') {
+		uint8_t r = rotationParameter.isChecked() ? '3' : '1';
+		{
 			rotation = r - '0';
 			File f = LittleFS.open("/rotation", "w");
 			f.write(r);
@@ -785,7 +840,7 @@ void afterConfigCallback() {
 			f.close();
 		}
 #ifdef SCROLLING_ENABLED
-		scrollingEnabled = scrollingParameter.getValue()[0] == '1';
+		scrollingEnabled = scrollingParameter.isChecked();
 		{
 			File f = LittleFS.open("/scrolling", "w");
 			f.write(scrollingEnabled);
@@ -799,14 +854,17 @@ void afterConfigCallback() {
 			f.close();
 			activeDesign = &designs[d];
 		}
-		ldr_pin = atoi(ldrParameter.getValue());
+		int off = atoi(offsetParameter.getValue());
+		timeOffset = constrain(off, -999, 999);
 		{
-			File f = LittleFS.open("/ldr", "w");
-			f.print(ldrParameter.getValue());
+			File f = LittleFS.open("/offset", "w");
+			f.print(timeOffset);
 			f.close();
+			Serial.print("Zeitversatz gesetzt: ");
+			Serial.println(timeOffset);
 		}
 #ifdef AUTOUPDATE
-		autoUpdateEnabled = autoUpdateParameter.getValue()[0] != '0';
+		autoUpdateEnabled = autoUpdateParameter.isChecked();
 		{
 			File f = LittleFS.open("/autoupdate", "w");
 			f.write(autoUpdateEnabled ? '1' : '0');
@@ -814,16 +872,16 @@ void afterConfigCallback() {
 		}
 #endif
 		uint16_t val =
-			(filterICEParameter.getValue()[0]  == '1') * PROD_ICE |
-			(filterICECParameter.getValue()[0] == '1') * PROD_IC_EC |
-			(filterIRParameter.getValue()[0]   == '1') * PROD_IR |
-			(filterREParameter.getValue()[0]   == '1') * PROD_RE |
-			(filterSParameter.getValue()[0]    == '1') * PROD_S |
-			(filterBUSParameter.getValue()[0]  == '1') * PROD_BUS |
-			(filterSHIPParameter.getValue()[0] == '1') * PROD_SHIP |
-			(filterUParameter.getValue()[0]    == '1') * PROD_U |
-			(filterSTBParameter.getValue()[0]  == '1') * PROD_STB |
-			(filterASTParameter.getValue()[0]  == '1') * PROD_AST;
+			filterICEParameter.isChecked() * PROD_ICE |
+			filterICECParameter.isChecked() * PROD_IC_EC |
+			filterIRParameter.isChecked() * PROD_IR |
+			filterREParameter.isChecked() * PROD_RE |
+			filterSParameter.isChecked() * PROD_S |
+			filterBUSParameter.isChecked() * PROD_BUS |
+			filterSHIPParameter.isChecked() * PROD_SHIP |
+			filterUParameter.isChecked() * PROD_U |
+			filterSTBParameter.isChecked() * PROD_STB |
+			filterASTParameter.isChecked() * PROD_AST;
 		if (val > 0) {
 			File f = LittleFS.open("/filter", "w");
 			f.print(val);
@@ -835,6 +893,7 @@ void afterConfigCallback() {
 			Serial.print("Filter setzen fehlgeschlagen: ");
 			Serial.println(val);
 		}
+		refreshParameters(); // the portal shows the state of the checkboxes the next time
 	} else {
 		Serial.println("Nicht speichern.");
 	}
@@ -891,6 +950,7 @@ void setup() {
 	wifiManager.addParameter(&scrollingParameter);
 #endif
 	wifiManager.addParameter(&designParameter);
+	wifiManager.addParameter(&offsetParameter);
 	wifiManager.addParameter(&filterICEParameter);
 	wifiManager.addParameter(&filterICECParameter);
 	wifiManager.addParameter(&filterIRParameter);
@@ -1011,7 +1071,7 @@ void loop() {
 			return;
 		}
 		Serial.println("Reload");
-		da = db.getDepartures(fromStation->stationId, NULL, tdst, activeDesign->maxEntries, 3, filter);
+		da = db.getDepartures(fromStation->stationId, NULL, tdst + timeOffset * 60L, activeDesign->maxEntries, 3, filter);
 		Serial.println(db.getError());
 		departure = da;
 		if (departure != NULL) {
