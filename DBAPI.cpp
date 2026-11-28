@@ -341,6 +341,13 @@ static bool dbConnect(WiFiClientSecure& c, const char* host) {
 }
 #endif
 
+// Copy that always terminates and accepts NULL (missing JSON fields)
+static void dbCopy(char* dst, size_t size, const char* src) {
+	if (!src) src = "";
+	strncpy(dst, src, size - 1);
+	dst[size - 1] = 0;
+}
+
 // FNV-1a, to compare the long journey IDs (>150 chars) without keeping them
 static uint32_t dbHash(const char* s) {
 	uint32_t h = 2166136261UL;
@@ -455,8 +462,8 @@ DBstation* DBAPI::getStation(
 		JsonObject st = doc[i];
 		String stationname = st["name"];
 		dbUmlauts(stationname, repum);
-		strncpy(station->name, stationname.c_str(), sizeof(station->name));
-		strncpy(station->stationId, st["locationId"], sizeof(station->stationId));
+		dbCopy(station->name, sizeof(station->name), stationname.c_str());
+		dbCopy(station->stationId, sizeof(station->stationId), st["locationId"]);
 		station->longitude = st["coordinates"]["longitude"];
 		station->latitude = st["coordinates"]["latitude"];
 		station->next = NULL;
@@ -668,25 +675,25 @@ DBdeparr* DBAPI::getStationBoard(
 			}
 			if (targ.length()) evas[cnt] = eva;
 			dbUmlauts(targ, repum);
-			targ.toCharArray(da->target, sizeof(DBdeparr::target));
-			strncpy(da->product, doc["kurztext"], sizeof(DBdeparr::product));
+			dbCopy(da->target, sizeof(DBdeparr::target), targ.c_str());
+			dbCopy(da->product, sizeof(DBdeparr::product), doc["kurztext"]);
 			//strncpy(da->product, doc["produktGattung"], sizeof(DBdeparr::product));
-			strncpy(da->textline, doc["mitteltext"], sizeof(DBdeparr::textline));
+			dbCopy(da->textline, sizeof(DBdeparr::textline), doc["mitteltext"]);
 			for (uint8_t i = 0; i < strlen(da->textline); i++) {
 				if (da->textline[i] >= '0' && da->textline[i] <= '9') {
-					strncpy(da->textline, &doc["mitteltext"].as<const char*>()[i], sizeof(DBdeparr::textline));
+					dbCopy(da->textline, sizeof(DBdeparr::textline), &doc["mitteltext"].as<const char*>()[i]);
 					da->line = atol(da->textline);
 					break;
 				}
 			}
 			if (!doc["gleis"].isNull()) {
-				strncpy(da->platform, doc["gleis"], sizeof(DBdeparr::platform));
+				dbCopy(da->platform, sizeof(DBdeparr::platform), doc["gleis"]);
 			} else {
 				da->platform[0] = 0;
 			}
 			
 			if (!doc["ezGleis"].isNull()) {
-				strncpy(da->newPlatform, doc["ezGleis"], sizeof(DBdeparr::newPlatform));
+				dbCopy(da->newPlatform, sizeof(DBdeparr::newPlatform), doc["ezGleis"]);
 			} else {
 				da->newPlatform[0] = 0;
 			}
@@ -714,7 +721,7 @@ DBdeparr* DBAPI::getStationBoard(
 			da->special = special;
 			// Still no destination, show at least why
 			if (!da->target[0] && special) {
-				strncpy(da->target, "Sonderfahrt", sizeof(DBdeparr::target));
+				dbCopy(da->target, sizeof(DBdeparr::target), "Sonderfahrt");
 			}
 			if (lookup && numUnresolved < sizeof(unresolved) / sizeof(unresolved[0])) {
 				unresolved[numUnresolved].da = da;
@@ -815,8 +822,7 @@ const char* DBAPI::lookupStationName(uint32_t eva) {
 	}
 	DBStationName& entry = stationNames[stationNameNext++ % (sizeof(stationNames) / sizeof(stationNames[0]))];
 	entry.eva = eva;
-	strncpy(entry.name, doc["haltName"], sizeof(entry.name) - 1);
-	entry.name[sizeof(entry.name) - 1] = 0;
+	dbCopy(entry.name, sizeof(entry.name), doc["haltName"]);
 	DB_DEBUG_MSG("DBAPI: Station %lu is %s\n", (unsigned long)eva, entry.name);
 	return entry.name;
 }
