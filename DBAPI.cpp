@@ -371,6 +371,37 @@ static uint32_t dbHash(const char* s) {
 }
 
 // Replaces umlauts for displays without them, see setUmlaut
+// Flags from a real time note, returns false for notes without meaning here
+static bool dbNote(const char* text, bool* cancelled, bool* missingCars, bool* highLoad, bool* special) {
+	String desc = text ? text : "";
+	if (desc.equals("Halt entfällt")) {
+		*cancelled = true;
+	} else if (desc.indexOf("Wagen fehl") >= 0) {
+		*missingCars = true;
+	} else if (desc.indexOf("Hohe Auslastung") >= 0) {
+		*highLoad = true;
+	} else if (desc.endsWith(": Sonderfahrt") || desc.startsWith("Ersatzfahrt f")) {
+		// "<name>: Sonderfahrt" or "Ersatzfahrt für <number>" is the special service itself. The note
+		// "Für <number> verkehrt Ersatzfahrt ..." only announces it on the regular, cancelled service.
+		*special = true;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+// "ICE 2855" -> "2855", returns the number (0 if there is none)
+static uint16_t dbTextline(char* dst, size_t size, const char* mitteltext) {
+	dbCopy(dst, size, mitteltext);
+	for (const char* p = mitteltext; p && *p; p++) {
+		if (*p >= '0' && *p <= '9') {
+			dbCopy(dst, size, p);
+			return atol(dst);
+		}
+	}
+	return 0;
+}
+
 static void dbUmlauts(String& s, enum DBumlaut mode) {
 	switch (mode) {
 		case REP_AGFX:
@@ -402,6 +433,7 @@ DBAPI::DBAPI() {
 
 // The lists are one block each, so everything is released together
 DBAPI::~DBAPI() {
+	freeConnections();
 	delete[] deparr;
 	delete[] stations;
 }
@@ -707,14 +739,7 @@ DBdeparr* DBAPI::getStationBoard(
 			dbCopy(da->target, sizeof(DBdeparr::target), targ.c_str());
 			dbCopy(da->product, sizeof(DBdeparr::product), doc["kurztext"]);
 			//strncpy(da->product, doc["produktGattung"], sizeof(DBdeparr::product));
-			dbCopy(da->textline, sizeof(DBdeparr::textline), doc["mitteltext"]);
-			for (uint8_t i = 0; i < strlen(da->textline); i++) {
-				if (da->textline[i] >= '0' && da->textline[i] <= '9') {
-					dbCopy(da->textline, sizeof(DBdeparr::textline), &doc["mitteltext"].as<const char*>()[i]);
-					da->line = atol(da->textline);
-					break;
-				}
-			}
+			da->line = dbTextline(da->textline, sizeof(DBdeparr::textline), doc["mitteltext"]);
 			if (!doc["gleis"].isNull()) {
 				dbCopy(da->platform, sizeof(DBdeparr::platform), doc["gleis"]);
 			} else {
@@ -732,19 +757,9 @@ DBdeparr* DBAPI::getStationBoard(
 			da->highLoad = false;
 			bool special = false;
 			for (uint8_t i = 0; i < arr.size(); i++) {
-				String desc = arr[i]["text"].as<String>();
-				if (desc.equals("Halt entfällt")) {
-					da->cancelled = true;
-				} else if (desc.indexOf("Wagen fehl") >= 0) {
-					da->missingCars = true;
-				} else if (desc.indexOf("Hohe Auslastung") >= 0) {
-					da->highLoad = true;
-				} else if (desc.endsWith(": Sonderfahrt") || desc.startsWith("Ersatzfahrt f")) {
-					// "<name>: Sonderfahrt" or "Ersatzfahrt für <number>" is the special service itself. The note
-					// "Für <number> verkehrt Ersatzfahrt ..." only announces it on the regular, cancelled service.
-					special = true;
-				} else {
-					DB_DEBUG_MSG("%s\n", desc.c_str());
+				const char* note = arr[i]["text"];
+				if (!dbNote(note, &da->cancelled, &da->missingCars, &da->highLoad, &special)) {
+					DB_DEBUG_MSG("%s\n", note ? note : "");
 				}
 			}
 			da->special = special;
@@ -878,7 +893,7 @@ int DBAPI::checkStatus(Stream& client) {
  * @param t Time string in time with potential TZ formatted like 0123-56-89T12:45:67+90:23
  * @return time_t timestamp
  */
-time_t DBAPI::parseTime(const char* t) {
+static time_t dbParseTime(const char* t) {
 	tmElements_t time;
 	// 0123-56-89T12:45:67+90:23
 	// Year in timeElements is years since 1970
@@ -889,6 +904,9 @@ time_t DBAPI::parseTime(const char* t) {
 	time.Minute = atoi(&t[14]);
 	time.Second = 0;
 	return makeTime(time);
+}
+time_t DBAPI::parseTime(const char* t) {
+	return dbParseTime(t);
 }
 
 /**
@@ -952,3 +970,273 @@ const char* DBAPI::services[] = {
 	"STRASSENBAHN",
 	"ANRUFPFLICHTIGEVERKEHRE"
 };
+/**
+ * The body of the connection search is sent chunked. This takes the data out of the chunks, the first
+ * byte tells if there are any (JSON starts with a bracket, a chunk with its size in hex).
+ */
+class DBBody : public Stream {
+	private:
+		Stream&  src;
+		int      peeked = -2;
+		uint8_t  mode   = 0; // 0 unknown, 1 plain, 2 chunked
+		uint32_t left   = 0;
+		bool     done   = false;
+		int rawRead() {
+			uint32_t start = millis();
+			int c;
+			while ((c = src.read()) < 0 && millis() - start < DB_TIMEOUT) delay(1);
+			return c;
+		}
+		// reads the size line of a chunk, c is its first character if already read
+		uint32_t chunkSize(int c) {
+			uint32_t v = 0;
+			bool ext = false;
+			if (c < 0) c = rawRead();
+			for (; c >= 0 && c != '\n'; c = rawRead()) {
+				if (c == ';') ext = true;
+				if (ext) continue;
+				if (c >= '0' && c <= '9') v = v * 16 + (c - '0');
+				else if (c >= 'a' && c <= 'f') v = v * 16 + (c - 'a' + 10);
+				else if (c >= 'A' && c <= 'F') v = v * 16 + (c - 'A' + 10);
+			}
+			return v;
+		}
+		int fetch() {
+			if (done) return -1;
+			int c;
+			if (mode == 0) {
+				c = rawRead();
+				if (c < 0) { done = true; return -1; }
+				if (c == '{' || c == '[') { mode = 1; return c; }
+				mode = 2;
+				left = chunkSize(c);
+			} else if (mode == 2 && left == 0) {
+				rawRead(); rawRead(); // CRLF behind the data
+				left = chunkSize(-1);
+			}
+			if (mode == 2 && left == 0) { done = true; return -1; }
+			c = rawRead();
+			if (mode == 2 && c >= 0) left--;
+			if (c < 0) done = true;
+			return c;
+		}
+	public:
+		DBBody(Stream& s) : src(s) {}
+		int available() override { return peeked >= 0 ? 1 : (done ? 0 : src.available()); }
+		int read() override {
+			if (peeked != -2) { int c = peeked; peeked = -2; return c; }
+			return fetch();
+		}
+		int peek() override {
+			if (peeked == -2) peeked = fetch();
+			return peeked;
+		}
+		size_t write(uint8_t) override { return 0; }
+		void flush() override {}
+};
+
+// Location ID as the connection search wants it: without i=/p=/B= parts and with the fixed B=/p= values of the app
+static String dbConnectionLocation(const char* id) {
+	String out;
+	const char* p = id;
+	while (*p) {
+		const char* e = strchr(p, '@');
+		size_t len = e ? e - p : strlen(p);
+		if (len && strncmp(p, "i=", 2) && strncmp(p, "p=", 2) && strncmp(p, "B=", 2)) {
+			if (out.length()) out += '@';
+			if (len == 4 && !strncmp(p, "U=81", 4)) out += "U=80";
+			else out.concat(p, len);
+		}
+		if (!e) break;
+		p = e + 1;
+	}
+	return out + "@B=1@p=1706553807@";
+}
+
+void DBAPI::freeConnections() {
+	for (DBconnection* c = connections; c != NULL; c = c->next) {
+		delete[] c->sections;
+	}
+	delete[] connections;
+	connections = NULL;
+}
+
+static void dbFillSection(DBsection& sec, JsonObject a, enum DBumlaut repum) {
+	auto name = [repum](char* dst, size_t size, const char* src) {
+		String n = src ? src : "";
+		dbUmlauts(n, repum);
+		dbCopy(dst, size, n.c_str());
+	};
+	sec.walk = !a["typ"].is<const char*>() || strcmp(a["typ"], "FAHRZEUG") != 0;
+	sec.time = dbParseTime(a["abgangsDatum"] | "1970-01-01T00:00:00");
+	sec.arrival = dbParseTime(a["ankunftsDatum"] | "1970-01-01T00:00:00");
+	sec.realTime = a["ezAbgangsDatum"].isNull() ? sec.time : dbParseTime(a["ezAbgangsDatum"]);
+	sec.realArrival = a["ezAnkunftsDatum"].isNull() ? sec.arrival : dbParseTime(a["ezAnkunftsDatum"]);
+	sec.delay = (sec.realTime - sec.time) / 60;
+	sec.arrivalDelay = (sec.realArrival - sec.arrival) / 60;
+	name(sec.origin, sizeof(sec.origin), a["abgangsOrt"]["name"]);
+	name(sec.destination, sizeof(sec.destination), a["ankunftsOrt"]["name"]);
+	name(sec.target, sizeof(sec.target), a["richtung"]);
+	if (!sec.target[0]) dbCopy(sec.target, sizeof(sec.target), sec.destination);
+	dbCopy(sec.product, sizeof(sec.product), a["kurztext"]);
+	sec.line = dbTextline(sec.textline, sizeof(sec.textline), a["mitteltext"]);
+	JsonArray stops = a["halte"];
+	if (stops.size()) {
+		JsonObject first = stops[0];
+		JsonObject last = stops[stops.size() - 1];
+		dbCopy(sec.platform, sizeof(sec.platform), first["gleis"]);
+		dbCopy(sec.newPlatform, sizeof(sec.newPlatform), first["ezGleis"]);
+		dbCopy(sec.arrivalPlatform, sizeof(sec.arrivalPlatform), last["gleis"]);
+		dbCopy(sec.newArrivalPlatform, sizeof(sec.newArrivalPlatform), last["ezGleis"]);
+	}
+	bool special = false;
+	for (JsonObject note : a["echtzeitNotizen"].as<JsonArray>()) {
+		dbNote(note["text"], &sec.cancelled, &sec.missingCars, &sec.highLoad, &special);
+	}
+	sec.special = special;
+}
+
+DBconnection* DBAPI::getConnections(
+		const char* fromId,
+		const char* toId,
+		time_t      time,
+		bool        arrival,
+		uint8_t     maxCount
+	) {
+	err = DBERR_NONE;
+	freeConnections();
+	if (fromId == NULL || !*fromId || toId == NULL || !*toId) {
+		DB_DEBUG_MSG("DBAPI: StationID was not supplied.\n");
+		err = DBERR_NOSTATIONID;
+		return NULL;
+	}
+	if (time == 0) time = now();
+	if (year(time) < 2020 || !maxCount) { // the search needs a valid time
+		DB_DEBUG_MSG("DBAPI: No valid time for the connection search.\n");
+		err = DBERR_REQ_FAILED;
+		return NULL;
+	}
+	DBconnection* pool = new (std::nothrow) DBconnection[maxCount]();
+	if (!pool) {
+		err = DBERR_REQ_FAILED;
+		return NULL;
+	}
+	connections = pool;
+
+	String body;
+	{
+		JsonDocument req;
+		JsonObject profile = req["reisendenProfil"]["reisende"][0].to<JsonObject>();
+		profile["ermaessigungen"][0] = "KEINE_ERMAESSIGUNG KLASSENLOS";
+		profile["reisendenTyp"] = "ERWACHSENER";
+		req["fahrverguenstigungen"]["nurDeutschlandTicketVerbindungen"] = false;
+		req["fahrverguenstigungen"]["deutschlandTicketVorhanden"] = false;
+		req["reservierungsKontingenteVorhanden"] = false;
+		req["klasse"] = "KLASSE_2";
+		req["einstiegsTypList"][0] = "STANDARD";
+		JsonObject want = req["reiseHin"]["wunsch"].to<JsonObject>();
+		want["economic"] = false;
+		want["viaLocations"].to<JsonArray>();
+		want["zielLocationId"] = dbConnectionLocation(toId);
+		char buf[24];
+		snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d", year(time), month(time), day(time), hour(time), minute(time), second(time));
+		want["zeitWunsch"]["zeitPunktArt"] = arrival ? "ANKUNFT" : "ABFAHRT";
+		want["zeitWunsch"]["reiseDatum"] = buf;
+		want["verkehrsmittel"][0] = "ALL";
+		want["nurFahrbar"] = false;
+		want["alternativeHalteBerechnung"] = true;
+		want["abgangsLocationId"] = dbConnectionLocation(fromId);
+		serializeJson(req, body);
+	}
+
+	DB_CLIENT(client);
+	int code = -1;
+	for (uint8_t attempt = 0; attempt < 3; attempt++) {
+		if (attempt) {
+			client.stop();
+			delay(500 * attempt);
+		}
+		if (!DB_CONNECT(client)) {
+			DB_DEBUG_MSG("DBAPI: Connection to Host failed.\n");
+			code = -1;
+			continue;
+		}
+		DB_DEBUG_MSG("DBAPI: Requesting connections.\n");
+		DB_DEBUG_MSG("%s\n", body.c_str());
+		client.print(String("POST /mob/angebote/fahrplan HTTP/1.1\r\n") +
+			"Host: " + host + "\r\n" +
+			"User-Agent: " DB_USER_AGENT "\r\n" +
+			"X-Correlation-ID: FOO\r\n" +
+			"Content-Type: application/x.db.vendo.mob.verbindungssuche.v9+json\r\n" +
+			"Accept: application/x.db.vendo.mob.verbindungssuche.v9+json\r\n" +
+			"Content-Length: " + body.length() + "\r\n\r\n" + body);
+		code = checkStatus(client);
+		if (code / 100 == 2 || (code > 0 && code < 500)) break;
+	}
+	body = String();
+	if (code / 100 != 2) {
+		err = code < 0 ? DBERR_REQ_FAILED : DBERR_RESP_INVALID;
+		return NULL;
+	}
+	if (!client.find("\r\n\r\n")) {
+		DB_DEBUG_MSG("DBAPI: Did not find headers\n");
+		err = DBERR_RESP_INVALID;
+		return NULL;
+	}
+	DBBody in(client);
+
+	// Only what is shown, the response is ~50 kB with all stops, prices and wagon sequences
+	JsonDocument filter;
+	filter["verbindung"]["reiseDauer"] = true;
+	filter["verbindung"]["umstiegeAnzahl"] = true;
+	JsonObject fs = filter["verbindung"]["verbindungsAbschnitte"][0].to<JsonObject>();
+	const char* keys[] = {"typ", "kurztext", "mitteltext", "richtung", "abgangsDatum", "ezAbgangsDatum", "ankunftsDatum", "ezAnkunftsDatum"};
+	for (uint8_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) fs[keys[i]] = true;
+	fs["abgangsOrt"]["name"] = true;
+	fs["ankunftsOrt"]["name"] = true;
+	fs["echtzeitNotizen"][0]["text"] = true;
+	fs["halte"][0]["gleis"] = true;
+	fs["halte"][0]["ezGleis"] = true;
+
+	if (!in.find("\"verbindungen\":[")) {
+		err = DBERR_NO_JSON_FOUND;
+		return NULL;
+	}
+	uint8_t cnt = 0;
+	DBconnection* prev = NULL;
+	do {
+		JsonDocument doc;
+		DeserializationError error = deserializeJson(doc, in, DeserializationOption::Filter(filter), DeserializationOption::NestingLimit(30));
+		if (error) {
+			DB_DEBUG_MSG("DBAPI: deserializeJson() on connection failed: %s\n", error.c_str());
+			err = DBERR_DESERIALIZATION_FAILED;
+			break;
+		}
+		JsonObject c = doc["verbindung"];
+		JsonArray secs = c["verbindungsAbschnitte"];
+		size_t n = secs.size();
+		if (!n) continue;
+		DBsection* sections = new (std::nothrow) DBsection[n]();
+		if (!sections) {
+			err = DBERR_REQ_FAILED;
+			break;
+		}
+		DBconnection* con = &pool[cnt];
+		con->sections = sections;
+		con->numSections = n;
+		for (size_t i = 0; i < n; i++) {
+			dbFillSection(sections[i], secs[i], repum);
+			if (i) sections[i - 1].next = &sections[i];
+		}
+		con->time = sections[0].time;
+		con->realTime = sections[0].realTime;
+		con->arrival = sections[n - 1].arrival;
+		con->realArrival = sections[n - 1].realArrival;
+		con->duration = c["reiseDauer"].as<uint32_t>() / 60;
+		con->transfers = c["umstiegeAnzahl"];
+		if (prev != NULL) prev->next = con;
+		prev = con;
+		cnt++;
+	} while (in.findUntil(",", "]") && cnt < maxCount);
+	return cnt ? connections : NULL;
+}

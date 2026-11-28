@@ -84,6 +84,25 @@ Folgende Filter sind möglich:
 
 Mittels bitweiser Oder-Verknüpfung (`|`) können mehrere Verkehrsmittel angefragt werden.
 
+### Verbindungen
+
+`DBconnection* getConnections(fromId, toId, time, arrival, maxCount)`
+
+Sucht Verbindungen zwischen zwei Stationen (alle Verkehrsmittel, auch mit Umstiegen).
+Jede `DBconnection` enthält Abfahrt, Ankunft (jeweils planmäßig und real), Dauer in Minuten, Anzahl der Umstiege und eine Liste von `DBsection` (Fahrten und Fußwege, verkettet über `next`).
+Eine `DBsection` hat Start, Ziel, Gleise (auch neue Gleise), Verspätung, Produkt und Linie wie bei `DBdeparr`, dazu `walk` für Fußwege sowie `cancelled`, `missingCars`, `highLoad` und `special`.
+
+| Variable | Typ | Standard | Funktion |
+| --- | --- | --- | --- |
+| `fromId` | `const char*` | | ID der Startstation aus `DBstation` |
+| `toId` | `const char*` | | ID der Zielstation |
+| `time` | `time_t` | `0` | Lokale Zeit der Abfrage. Bei `0` wird die Zeit aus TimeLib (`now()`) genutzt, diese muss dann gesetzt sein. |
+| `arrival` | `bool` | `false` | `false`: Abfahrt nach `time`, `true`: Ankunft vor `time` |
+| `maxCount` | `uint8_t` | `5` | Maximale Anzahl der Verbindungen |
+
+Die Liste gehört dem `DBAPI`-Objekt und wird beim nächsten Aufruf ersetzt bzw. mit dem Objekt freigegeben.
+Die Antwort ist mit ca. 50 kB recht groß, sie wird daher Verbindung für Verbindung gelesen und gefiltert, der Speicherbedarf bleibt klein.
+
 ## Datenstrukturen
 
 ### `DBstation`
