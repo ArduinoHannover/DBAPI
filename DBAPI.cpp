@@ -400,6 +400,12 @@ DBAPI::DBAPI() {
 
 }
 
+// The lists are one block each, so everything is released together
+DBAPI::~DBAPI() {
+	delete[] deparr;
+	delete[] stations;
+}
+
 void DBAPI::freeBuffers() {
 #ifdef ESP8266
 	DBTLS::release();

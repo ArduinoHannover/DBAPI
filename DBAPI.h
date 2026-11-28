@@ -57,6 +57,10 @@ enum DBumlaut {
 	REP_UML
 };
 
+/**
+ * The returned lists (stations, departures) are owned by the DBAPI object and are replaced by the next
+ * call of the same kind, or released when the object is destroyed.
+ */
 class DBAPI {
 	private:
 		const char* host = "app.services-bahn.de";
@@ -71,6 +75,10 @@ class DBAPI {
 		DBerror err = DBERR_NONE;
 	public:
 		DBAPI();
+		~DBAPI();
+		// The result lists belong to the object, copying would free them twice
+		DBAPI(const DBAPI&) = delete;
+		DBAPI& operator=(const DBAPI&) = delete;
 		DBstation* getStation(
 			const char* name    = NULL,
 			const char* address = NULL,
