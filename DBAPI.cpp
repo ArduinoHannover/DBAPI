@@ -1,9 +1,9 @@
 #include "DBAPI.h"
 #include <ArduinoJson.h>
+#include <new>
 #ifdef ESP8266
 #include <ESP8266WiFi.h>
 #include <WiFiClientSecureBearSSL.h>
-#include <new>
 #include <StackThunk.h>
 #include <AddrList.h>
 #else
@@ -421,11 +421,8 @@ DBstation* DBAPI::getStation(
 	) {
 	// Assume all is good at first
 	err = DBERR_NONE;
-	while (stations != NULL) {
-		DBstation* next = stations->next;
-		delete stations;
-		stations = next;
-	}
+	delete[] stations;
+	stations = NULL;
 	/*
 	bool isStation;
 	if (name != NULL) {
@@ -471,9 +468,16 @@ DBstation* DBAPI::getStation(
 		err = DBERR_DESERIALIZATION_FAILED;
 		return stations;
 	}
+	size_t count = doc.size() < num ? doc.size() : num;
+	if (!count) return NULL;
+	stations = new (std::nothrow) DBstation[count]();
+	if (!stations) {
+		err = DBERR_REQ_FAILED;
+		return NULL;
+	}
 	DBstation* prev = NULL;
-	for (uint8_t i = 0; i < doc.size() && i < num; i++) {
-		DBstation* station = new DBstation();
+	for (size_t i = 0; i < count; i++) {
+		DBstation* station = &stations[i];
 		JsonObject st = doc[i];
 		String stationname = st["name"];
 		dbUmlauts(stationname, repum);
@@ -482,11 +486,7 @@ DBstation* DBAPI::getStation(
 		station->longitude = st["coordinates"]["longitude"];
 		station->latitude = st["coordinates"]["latitude"];
 		station->next = NULL;
-		if (prev == NULL) { // First element
-			stations = station;
-		} else {
-			prev->next = station;
-		}
+		if (prev != NULL) prev->next = station;
 		prev = station;
 	}
 	return stations;
@@ -546,11 +546,15 @@ DBdeparr* DBAPI::getStationBoard(
 		err = DBERR_NOSTATIONID;
 		return NULL;
 	}
-	while (deparr != NULL) {
-		DBdeparr* next = deparr->next;
-		delete deparr;
-		deparr = next;
+	delete[] deparr;
+	deparr = NULL;
+	// One block for all entries, allocated before the TLS buffers
+	DBdeparr* pool = new (std::nothrow) DBdeparr[maxCount]();
+	if (!pool) {
+		err = DBERR_REQ_FAILED;
+		return NULL;
 	}
+	deparr = pool;
 
 	bool abfahrt = strcmp(type, "abfahrt") == 0;
 	DBdeparr* prev = NULL;
@@ -632,19 +636,19 @@ DBdeparr* DBAPI::getStationBoard(
 		if (code / 100 != 2) {
 			err = code < 0 ? DBERR_REQ_FAILED : DBERR_RESP_INVALID;
 			// Return so far accumulated array
-			return deparr;
+			return cnt ? deparr : NULL;
 		}
 		char endOfHeaders[] = "\r\n\r\n";
 		if (!client.find(endOfHeaders)) {
 			DB_DEBUG_MSG("DBAPI: Did not find headers\n");
 			err = DBERR_RESP_INVALID;
 			// Return so far accumulated array
-			return deparr;
+			return cnt ? deparr : NULL;
 		}
 		JsonDocument doc;
 		if (!client.find(":[")) { // Skip to first element
 			err = DBERR_NO_JSON_FOUND;
-			return deparr;
+			return cnt ? deparr : NULL;
 		}
 		do {
 			DeserializationError error = deserializeJson(doc, client);
@@ -668,7 +672,7 @@ DBdeparr* DBAPI::getStationBoard(
 			if (match) continue;
 			hashes[cnt] = current_hash;
 
-			DBdeparr* da = new DBdeparr();
+			DBdeparr* da = &pool[cnt];
 			// "richtung" (departures) is a string, "abgangsOrt" (arrivals) an object
 			// {"locationId":...,"name":...}. Use the name, empty string if missing.
 			JsonVariant tv = doc[abfahrt?"richtung":"abgangsOrt"];
@@ -756,13 +760,8 @@ DBdeparr* DBAPI::getStationBoard(
 			da->delay /= 60;
 
 			da->next = NULL;
-			if (prev == NULL) {
-				DB_DEBUG_MSG("DBAPI: Got first departure.");
-				deparr = da;
-			} else {
-				DB_DEBUG_MSG("DBAPI: Got next departure.");
-				prev->next = da;
-			}
+			if (prev != NULL) prev->next = da;
+			DB_DEBUG_MSG("DBAPI: Got departure.");
 			prev = da;
 			cnt++;
 		} while (client.findUntil(",","]") && cnt < maxCount);
@@ -794,7 +793,7 @@ DBdeparr* DBAPI::getStationBoard(
 			targ.toCharArray(unresolved[i].da->target, sizeof(DBdeparr::target));
 		}
 	}
-	return deparr;
+	return cnt ? deparr : NULL;
 }
 
 // Names of the last stations looked up, special services show up for hours
