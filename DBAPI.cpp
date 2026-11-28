@@ -578,8 +578,12 @@ DBdeparr* DBAPI::getStationBoard(
 			snprintf(buf, 11, "%4d-%02d-%02d", year(tr), month(tr), day(tr));
 			reqDoc["datum"] = buf;
 		}
-		size_t outputCapacity = 350;
+		size_t outputCapacity = measureJson(reqDoc) + 1;
 		char* output = (char*)calloc(outputCapacity, sizeof(char));
+		if (!output) {
+			err = DBERR_REQ_FAILED;
+			break;
+		}
 		serializeJson(reqDoc, output, outputCapacity);
 
 		// Init new client for each request
