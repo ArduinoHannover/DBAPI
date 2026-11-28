@@ -408,7 +408,7 @@ DBstation* DBAPI::getStation(
 	err = DBERR_NONE;
 	while (stations != NULL) {
 		DBstation* next = stations->next;
-		free(stations);
+		delete stations;
 		stations = next;
 	}
 	/*
@@ -533,7 +533,7 @@ DBdeparr* DBAPI::getStationBoard(
 	}
 	while (deparr != NULL) {
 		DBdeparr* next = deparr->next;
-		free(deparr);
+		delete deparr;
 		deparr = next;
 	}
 
