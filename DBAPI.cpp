@@ -342,6 +342,32 @@ static bool dbConnect(WiFiClientSecure& c, const char* host) {
 }
 #endif
 
+// Replaces umlauts for displays without them, see setUmlaut
+static void dbUmlauts(String& s, enum DBumlaut mode) {
+	switch (mode) {
+		case REP_AGFX:
+			s.replace("ß", "\xE0");
+			s.replace("Ä", "\x8E");
+			s.replace("Ö", "\x99");
+			s.replace("Ü", "\x9A");
+			s.replace("ä", "\x84");
+			s.replace("ö", "\x94");
+			s.replace("ü", "\x81");
+			break;
+		case REP_UML:
+			s.replace("ß", "ss");
+			s.replace("Ä", "Ae");
+			s.replace("Ö", "Oe");
+			s.replace("Ü", "Ue");
+			s.replace("ä", "ae");
+			s.replace("ö", "oe");
+			s.replace("ü", "ue");
+			break;
+		default:
+			break;
+	}
+}
+
 DBAPI::DBAPI() {
 
 }
@@ -422,28 +448,7 @@ DBstation* DBAPI::getStation(
 		DBstation* station = new DBstation();
 		JsonObject st = doc[i];
 		String stationname = st["name"];
-		switch (repum) {
-			case REP_AGFX:
-				stationname.replace("ß", "\xE0");
-				stationname.replace("Ä", "\x8E");
-				stationname.replace("Ö", "\x99");
-				stationname.replace("Ü", "\x9A");
-				stationname.replace("ä", "\x84");
-				stationname.replace("ö", "\x94");
-				stationname.replace("ü", "\x81");
-				break;
-			case REP_UML:
-				stationname.replace("ß", "ss");
-				stationname.replace("Ä", "Ae");
-				stationname.replace("Ö", "Oe");
-				stationname.replace("Ü", "Ue");
-				stationname.replace("ä", "ae");
-				stationname.replace("ö", "oe");
-				stationname.replace("ü", "ue");
-				break;
-			default:
-				break;
-		}
+		dbUmlauts(stationname, repum);
 		strncpy(station->name, stationname.c_str(), sizeof(station->name));
 		strncpy(station->stationId, st["locationId"], sizeof(station->stationId));
 		station->longitude = st["coordinates"]["longitude"];
@@ -634,29 +639,8 @@ DBdeparr* DBAPI::getStationBoard(
 			String targ;
 			if (tv.is<JsonObject>()) tv = tv["name"];
 			if (tv.is<const char*>()) targ = tv.as<const char*>();
-			
-			switch (repum) {
-				case REP_AGFX:
-					targ.replace("ß", "\xE0");
-					targ.replace("Ä", "\x8E");
-					targ.replace("Ö", "\x99");
-					targ.replace("Ü", "\x9A");
-					targ.replace("ä", "\x84");
-					targ.replace("ö", "\x94");
-					targ.replace("ü", "\x81");
-					break;
-				case REP_UML:
-					targ.replace("ß", "ss");
-					targ.replace("Ä", "Ae");
-					targ.replace("Ö", "Oe");
-					targ.replace("Ü", "Ue");
-					targ.replace("ä", "ae");
-					targ.replace("ö", "oe");
-					targ.replace("ü", "ue");
-					break;
-				default:
-					break;
 			}
+			dbUmlauts(targ, repum);
 			targ.toCharArray(da->target, sizeof(DBdeparr::target));
 			strncpy(da->product, doc["kurztext"], sizeof(DBdeparr::product));
 			//strncpy(da->product, doc["produktGattung"], sizeof(DBdeparr::product));
