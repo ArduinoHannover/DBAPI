@@ -11,6 +11,7 @@ struct DBdeparr {
 	bool      cancelled;
 	bool      missingCars;
 	bool      highLoad;
+	bool      special;      // special service ("Sonderfahrt"/replacement), different vehicle, times and reservations may not apply
 	char      platform[8];
 	char      newPlatform[8]; 
 	char      target[50];
@@ -61,6 +62,8 @@ class DBAPI {
 		const char* host = "app.services-bahn.de";
 		time_t parseTime(const char* t);
 		int checkStatus(Stream& client);
+		const char* knownStationName(uint32_t eva);
+		const char* lookupStationName(uint32_t eva);
 		DBdeparr*  deparr   = NULL;
 		DBstation* stations = NULL;
 		enum DBumlaut repum = REP_NONE;

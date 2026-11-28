@@ -528,6 +528,11 @@ DBdeparr* DBAPI::getStationBoard(
 	DBdeparr* prev = NULL;
 	uint8_t cnt = 0;
 	uint8_t hashes[maxCount][20];
+	// EVA number of the destination for every entry that has one, to find names within the same response
+	uint32_t evas[maxCount];
+	memset(evas, 0, sizeof(evas));
+	struct { DBdeparr* da; uint32_t eva; } unresolved[4];
+	uint8_t numUnresolved = 0;
 
 	// Set static request parameters
 	JsonDocument reqDoc;
@@ -639,7 +644,24 @@ DBdeparr* DBAPI::getStationBoard(
 			String targ;
 			if (tv.is<JsonObject>()) tv = tv["name"];
 			if (tv.is<const char*>()) targ = tv.as<const char*>();
+			// Special services have no destination, but the journey ID contains the EVA number of the last
+			// stop (first stop for arrivals). Names known from before are used, others are looked up below.
+			uint32_t eva = 0;
+			{
+				const char* zid = doc["zuglaufId"];
+				const char* p = zid ? strstr(zid, abfahrt ? "#TO#" : "#FR#") : NULL;
+				if (p) eva = strtoul(p + 4, NULL, 10);
 			}
+			bool lookup = false;
+			if (!targ.length() && eva) {
+				const char* known = knownStationName(eva);
+				if (known) {
+					targ = known;
+				} else {
+					lookup = true;
+				}
+			}
+			if (targ.length()) evas[cnt] = eva;
 			dbUmlauts(targ, repum);
 			targ.toCharArray(da->target, sizeof(DBdeparr::target));
 			strncpy(da->product, doc["kurztext"], sizeof(DBdeparr::product));
@@ -667,6 +689,7 @@ DBdeparr* DBAPI::getStationBoard(
 			da->cancelled = false;
 			da->missingCars = false;
 			da->highLoad = false;
+			bool special = false;
 			for (uint8_t i = 0; i < arr.size(); i++) {
 				String desc = arr[i]["text"].as<String>();
 				if (desc.equals("Halt entfällt")) {
@@ -675,9 +698,20 @@ DBdeparr* DBAPI::getStationBoard(
 					da->missingCars = true;
 				} else if (desc.indexOf("Hohe Auslastung") >= 0) {
 					da->highLoad = true;
+				} else if (desc.indexOf("Sonderfahrt") >= 0 || desc.indexOf("Ersatzfahrt") >= 0 || desc.indexOf("rsatzverkehr") >= 0) {
+					special = true;
 				} else {
 					DB_DEBUG_MSG("%s\n", desc.c_str());
 				}
+			}
+			da->special = special;
+			// Still no destination, show at least why
+			if (!da->target[0] && special) {
+				strncpy(da->target, "Sonderfahrt", sizeof(DBdeparr::target));
+			}
+			if (lookup && numUnresolved < sizeof(unresolved) / sizeof(unresolved[0])) {
+				unresolved[numUnresolved].da = da;
+				unresolved[numUnresolved++].eva = eva;
 			}
 			da->time = this->parseTime(doc[abfahrt ? "abgangsDatum" : "ankunftsDatum"]);
 			if (doc[abfahrt ? "ezAbgangsDatum" : "ezAnkunftsDatum"].isNull()) {
@@ -706,7 +740,78 @@ DBdeparr* DBAPI::getStationBoard(
 		}
 		if (year(time) < 2020) break; // Can't query more hours, as there is no valid timestamp
 	}
+	// Destinations of special services: another entry of this response may already show the name,
+	// otherwise look it up. The connection of the board is closed by now.
+	for (uint8_t i = 0; i < numUnresolved; i++) {
+		uint8_t k = 0;
+		DBdeparr* other = deparr;
+		while (other != NULL && k < cnt && evas[k] != unresolved[i].eva) {
+			other = other->next;
+			k++;
+		}
+		if (other != NULL && k < cnt) {
+			memcpy(unresolved[i].da->target, other->target, sizeof(DBdeparr::target));
+			continue;
+		}
+		const char* name = knownStationName(unresolved[i].eva);
+		if (!name) name = lookupStationName(unresolved[i].eva);
+		if (name) {
+			String targ = name;
+			dbUmlauts(targ, repum);
+			targ.toCharArray(unresolved[i].da->target, sizeof(DBdeparr::target));
+		}
+	}
 	return deparr;
+}
+
+// Names of the last stations looked up, special services show up for hours
+struct DBStationName {
+	uint32_t eva;
+	char     name[sizeof(DBdeparr::target)];
+};
+static DBStationName stationNames[4];
+static uint8_t stationNameNext = 0;
+
+/**
+ * @return name of a station looked up before, NULL if unknown
+ */
+const char* DBAPI::knownStationName(uint32_t eva) {
+	for (uint8_t i = 0; i < sizeof(stationNames) / sizeof(stationNames[0]); i++) {
+		if (stationNames[i].eva == eva) return stationNames[i].name;
+	}
+	return NULL;
+}
+
+/**
+ * Looks up the name of a station by its EVA number and remembers it.
+ * @return name, NULL if the request failed
+ */
+const char* DBAPI::lookupStationName(uint32_t eva) {
+	DB_CLIENT(client);
+	if (!DB_CONNECT(client)) {
+		return NULL;
+	}
+	client.print(String("GET /mob/location/details/") + eva + " HTTP/1.1\r\n" +
+		"Host: " + host + "\r\n" +
+		"User-Agent: " DB_USER_AGENT "\r\n" +
+		"X-Correlation-ID: FOO\r\n" +
+		"Accept: application/x.db.vendo.mob.location.v3+json\r\n\r\n");
+	if (checkStatus(client) / 100 != 2 || !client.find("\r\n\r\n")) {
+		return NULL;
+	}
+	JsonDocument filter;
+	filter["haltName"] = true;
+	JsonDocument doc;
+	if (deserializeJson(doc, client, DeserializationOption::Filter(filter)) || !doc["haltName"].is<const char*>()) {
+		DB_DEBUG_MSG("DBAPI: No name for station %lu\n", (unsigned long)eva);
+		return NULL;
+	}
+	DBStationName& entry = stationNames[stationNameNext++ % (sizeof(stationNames) / sizeof(stationNames[0]))];
+	entry.eva = eva;
+	strncpy(entry.name, doc["haltName"], sizeof(entry.name) - 1);
+	entry.name[sizeof(entry.name) - 1] = 0;
+	DB_DEBUG_MSG("DBAPI: Station %lu is %s\n", (unsigned long)eva, entry.name);
+	return entry.name;
 }
 
 /**

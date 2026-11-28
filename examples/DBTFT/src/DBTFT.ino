@@ -323,6 +323,9 @@ bool drawDeparture(DBdeparr* departure, uint16_t &pos) {
 				tft.fillRect(9 * 6 + 4, pos - 1, tft.width(), 17, activeDesign->backgroundColor);
 				tft.setCursor(9 * 6 + 6, pos);
 				tft.setTextSize(1);
+				if (departure->special) {
+					tft.setTextColor(activeDesign->highlightColor);
+				}
 				tft.print(departure->target);
 
 				tft.setTextColor(activeDesign->highlightColor);
@@ -337,7 +340,7 @@ bool drawDeparture(DBdeparr* departure, uint16_t &pos) {
 				}
 			} else {
 				tft.fillRect(11 * 6 + 4, pos - 1, tft.width(), 17, activeDesign->backgroundColor);
-				printScroll(departure->target, pos, true, departure->cancelled);
+				printScroll(departure->target, pos, true, departure->cancelled, departure->special);
 			}
 			tft.setTextColor(activeDesign->foregroundColor);
 			tft.setTextSize(2);
@@ -361,7 +364,7 @@ bool drawDeparture(DBdeparr* departure, uint16_t &pos) {
 			snprintf(buf, 5, "% 4s", departure->textline);
 			//buf[4] = 0;
 			tft.print(buf);
-			printScroll(departure->target, pos, true, departure->cancelled);
+			printScroll(departure->target, pos, true, departure->cancelled, departure->special);
 			tft.setCursor(tft.width() - 5 * 12, pos);
 			snprintf(buf, sizeof(buf), "%02d:%02d", hour(departure->realTime), minute(departure->realTime));
 			tft.print(buf);
@@ -371,11 +374,14 @@ bool drawDeparture(DBdeparr* departure, uint16_t &pos) {
 	return true;
 }
 
-void printScroll(String text, uint16_t y, bool force, bool cancelled) {
+void printScroll(String text, uint16_t y, bool force, bool cancelled, bool special) {
+	// Special services (other vehicle, times, reservations) are highlighted, not possible in the LED design
+	// as its highlight color is the same as the text
+	uint16_t color = special && activeDesign->id != DESIGN_LED ? activeDesign->highlightColor : activeDesign->foregroundColor;
 #ifdef TEXT_FILL
-	tft.setTextColor(activeDesign->foregroundColor, activeDesign->backgroundColor);
+	tft.setTextColor(color, activeDesign->backgroundColor);
 #else // TEXT_FILL
-	tft.setTextColor(activeDesign->foregroundColor);
+	tft.setTextColor(color);
 #endif // TEXT_FILL
 	tft.setTextSize(2);
 	if (text.length() > activeDesign->maxTextLength || force) {
@@ -1037,7 +1043,7 @@ void loop() {
 		departure = da;
 		uint16_t pos = activeDesign->headerOffset;
 		while (departure != NULL && pos + activeDesign->itemHeight - 2 < tft.height()) {
-			printScroll(departure->target, pos, false, departure->cancelled);
+			printScroll(departure->target, pos, false, departure->cancelled, departure->special);
 			pos += activeDesign->itemHeight;
 			departure = departure->next;
 		}
