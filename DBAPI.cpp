@@ -20,6 +20,8 @@
 
 // Responses of the API take over a second at times, the Stream default is 1 s
 #define DB_TIMEOUT 10000
+// TCP connect: an unreachable address would otherwise block for ~20 s
+#define DB_CONNECT_TIMEOUT 6000
 
 #define DB_USER_AGENT "DBNavigator/iOS/26.12.1"
 
@@ -296,7 +298,16 @@ public:
 #define DB_CLIENT(c) DBTLS c; (c).setTimeout(DB_TIMEOUT)
 #define DB_CONNECT(c) (c).connect(host, 443)
 #else
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+// The timeout for connecting is a protected member, setTimeout() only affects reading
+class DBClient : public WiFiClientSecure {
+	public:
+		void setConnectTimeout(int ms) { _timeout = ms; }
+};
+#define DB_CLIENT(c) DBClient c; DB_SET_CIPHERS(c); c.setInsecure(); c.setTimeout(DB_TIMEOUT); c.setConnectTimeout(DB_CONNECT_TIMEOUT) // Don't check fingerprint
+#else
 #define DB_CLIENT(c) WiFiClientSecure c; DB_SET_CIPHERS(c); c.setInsecure(); c.setTimeout(DB_TIMEOUT) // Don't check fingerprint
+#endif
 #define DB_CONNECT(c) dbConnect(c, host)
 
 /**
@@ -317,14 +328,18 @@ static bool dbConnect(WiFiClientSecure& c, const char* host) {
 	DB_DEBUG_MSG("DBAPI: IPv6 link local %d, global %d (%s)\n", WiFi.STA.hasLinkLocalIPv6(), WiFi.STA.hasGlobalIPv6(), WiFi.STA.globalIPv6().toString().c_str());
 	// Right after reconnecting the global address can be there but not usable yet, so
 	// try IPv6 a few times before falling back to IPv4, which the API is more likely to deny
+	// The DNS answer rotates between several addresses, so every attempt may use another one
 	for (uint8_t attempt = 0;; attempt++) {
-		if (c.connect(host, 443)) {
-			DB_DEBUG_MSG("DBAPI: connected to %s\n", c.remoteIP().toString().c_str());
+		IPAddress ip;
+		if (!WiFi.hostByName(host, ip)) break;
+		DB_DEBUG_MSG("DBAPI: trying %s\n", ip.toString().c_str());
+		if (c.connect(ip, 443, host, NULL, NULL, NULL)) {
+			DB_DEBUG_MSG("DBAPI: connected\n");
 			return true;
 		}
 		c.stop();
-		if (!WiFi.STA.hasGlobalIPv6() || attempt >= 2) break;
-		delay(1500);
+		if (!WiFi.STA.hasGlobalIPv6() || attempt >= 3) break;
+		delay(500);
 	}
 	struct addrinfo hints = {};
 	struct addrinfo* res;

@@ -723,6 +723,7 @@ void restoreWiFi() {
 	}
 #ifdef ESP32
 	WiFi.enableIPv6();
+	WiFi.setSleep(false);
 	// The API is at times only reachable via IPv6, give the network a moment to provide the addresses
 	for (uint8_t i = 0; i < 40 && !WiFi.STA.hasGlobalIPv6() && (i < 10 || WiFi.STA.hasLinkLocalIPv6()); i++) {
 		delay(100);
@@ -864,6 +865,7 @@ void setup() {
 	WiFi.mode(WIFI_STA);
 #ifdef ESP32
 	WiFi.enableIPv6(); // The API is at times only reachable via IPv6, DBAPI falls back to IPv4 if needed
+	WiFi.setSleep(false); // modem sleep misses the router advertisements, IPv6 stops working after a while
 #endif
 	pinMode(BUT_IN, INPUT_PULLUP);
 #ifndef AUTOCONFIG
@@ -1002,6 +1004,11 @@ void loop() {
 			if (doReconfig()) {
 				ESP.restart();
 			}
+		}
+		// Still unknown (e.g. configuration portal timed out), try again later instead of dereferencing NULL
+		if (fromStation == NULL) {
+			nextCheck = millis() + 10000;
+			return;
 		}
 		Serial.println("Reload");
 		da = db.getDepartures(fromStation->stationId, NULL, tdst, activeDesign->maxEntries, 3, filter);
